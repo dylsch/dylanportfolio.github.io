@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'self'; form-action 'self'">
+<script>/* Refuse to run inside another site's frame (clickjacking protection). */ if (window.top !== window.self) { document.documentElement.style.display = 'none'; try { window.top.location = window.self.location.href; } catch (e) {} }</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#0c1f17">
@@ -77,6 +79,13 @@ const screen = (icon, title, text) => { view.innerHTML = `<div class="card cente
 const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const nice = (day, opts = { weekday: 'long', day: 'numeric', month: 'long' }) => new Date(day + 'T12:00').toLocaleDateString(undefined, opts);
 // Only real web links become clickable.
+// Each save proves the current edit key and swaps in a new one, so an old key (which the giver can
+// see on the list) is useless.
+const newKey = () => { const abc = 'abcdefghjkmnpqrstuvwxyz23456789'; return [...crypto.getRandomValues(new Uint8Array(24))].map(x => abc[x % abc.length]).join(''); };
+const sha256 = async s => {
+  if (!(window.crypto && crypto.subtle)) throw new Error('This page needs a secure (https://) connection.');
+  return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('');
+};
 const safeLink = u => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.href : ''; } catch { return ''; } };
 
 if (!drawId || !tok) screen('🔗', 'Link incomplete', 'Open the full link from your invite.');
@@ -155,8 +164,19 @@ async function main() {
     async function saveWants() {
       drawWants();
       $('#wantStatus').textContent = 'Saving…';
-      try { await fs.updateDoc(mineRef, { wants, updatedAt: fs.serverTimestamp() }); $('#wantStatus').textContent = '✅ Saved. Your Santa can see your list.'; }
-      catch (e) { $('#wantStatus').textContent = '⚠️ ' + e.message; }
+      const attempt = async () => {
+        if (!r.wishKey) throw new Error('Your list is being updated by the organiser. Try again in a little while.');
+        const next = newKey(), batch = fs.writeBatch(db);
+        batch.update(mineRef, { wants, updatedAt: fs.serverTimestamp(), key: r.wishKey, keyHash: await sha256(next) });
+        batch.update(ref, { wishKey: next });
+        await batch.commit();
+        r.wishKey = next;
+      };
+      try {
+        try { await attempt(); }
+        catch { const fresh = await fs.getDoc(ref); r.wishKey = fresh.exists() ? fresh.data().wishKey : ''; await attempt(); } // saved on another device
+        $('#wantStatus').textContent = '✅ Saved. Your Santa can see your list.';
+      } catch (e) { $('#wantStatus').textContent = '⚠️ ' + e.message; }
     }
     const add = () => {
       const item = $('#wantItem').value.trim().slice(0, 80), raw = $('#wantLink').value.trim().slice(0, 300);

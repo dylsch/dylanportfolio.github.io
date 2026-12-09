@@ -29,4 +29,6 @@ Commit `firebase-config.js` and push. Open the page, sign in with your account, 
 - If you update the rules later, re-publish the whole `firestore.rules` file in the console (with your email filled in).
 - You only see new requests while the app is open. Email alerts would need Firebase's paid plan (Cloud Functions) or a service like EmailJS.
 - Remove someone from **Allowed people** and their open app locks immediately.
+- Privacy: pressing **End game** deletes the game and every player's name, answers and votes a few seconds later, and games left behind (for example a closed tab) are deleted the next time you open Party Games, a day after they started. Stats are kept until you clear them. Anonymous player accounts stay in **Authentication → Users**; delete old ones there now and then.
+- Every page refuses to run inside another website's frame (clickjacking protection).
 - Secret Santa: each participant's private link works without signing in. Matches can only be read with the secret token in that person's link and can never be listed, not even by the organiser. Participant emails stay in the organiser's browser and are never uploaded.

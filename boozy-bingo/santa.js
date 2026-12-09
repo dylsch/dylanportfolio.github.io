@@ -30,6 +30,12 @@ window.startBoozySanta = () => {
   };
   let cloud = null;
   const toast = msg => { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 3500); };
+  // Wants lists are edited with a private key; the database only stores its SHA-256 hash.
+  const sha256 = async s => {
+    if (!(window.crypto && crypto.subtle)) throw new Error('This page needs a secure (https://) connection.');
+    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))]
+      .map(b => b.toString(16).padStart(2, '0')).join('');
+  };
   const token = (n = 20) => { const abc = 'abcdefghjkmnpqrstuvwxyz23456789'; return [...crypto.getRandomValues(new Uint8Array(n))].map(x => abc[x % abc.length]).join(''); };
   const nameKey = s => s.trim().toLowerCase();
 
@@ -291,21 +297,23 @@ window.startBoozySanta = () => {
       const old = { ...d, online: true, people: d.people.map(p => ({ ...p })) };
       await unpublish(old);
       d.id = token(12);
-      d.people.forEach(p => { p.token = token(); p.wish = token(); p.avail = token(); });
+      d.people.forEach(p => { p.token = token(); p.wish = token(); p.avail = token(); p.wkey = token(24); });
     }
     d.tried = true; save();
-    d.people.forEach(p => { p.avail = p.avail || token(); });
+    d.people.forEach(p => { p.avail = p.avail || token(); p.wkey = p.wkey || token(24); });
     try {
+      const hashes = new Map(await Promise.all(d.people.map(async p => [p, await sha256(p.wkey)])));
       await fs.setDoc(fs.doc(db, 'santa', d.id), { hostUid: cloud.user.uid, event: S.event, createdAt: fs.serverTimestamp() });
       await Promise.all(d.people.flatMap(p => [
         fs.setDoc(fs.doc(db, 'santa', d.id, 'reveals', p.token), {
           name: p.name, to: p.to, event: S.event, budget: S.budget, date: S.date, note: S.note,
-          myWish: p.wish, theirWish: recipient(d, p).wish, myAvail: p.avail, calFrom: range()[0], calTo: range()[1], openedAt: null
+          myWish: p.wish, theirWish: recipient(d, p).wish, myAvail: p.avail, calFrom: range()[0], calTo: range()[1], openedAt: null,
+          wishKey: p.wkey
         }),
-        fs.setDoc(fs.doc(db, 'santa', d.id, 'wishes', p.wish), { name: p.name, wishlist: '', wants: [], updatedAt: null }),
+        fs.setDoc(fs.doc(db, 'santa', d.id, 'wishes', p.wish), { name: p.name, wishlist: '', wants: [], updatedAt: null, keyHash: hashes.get(p) }),
         fs.setDoc(fs.doc(db, 'santa', d.id, 'avail', p.avail), { name: p.name, days: [], updatedAt: null })
       ]));
-      d.online = true; d.calReady = true; save();
+      d.online = true; d.calReady = true; d.wishKeyed = true; save();
     } catch (e) { toast('⚠️ Couldn\'t create the private links: ' + e.message); }
   }
   // Push the date range / chosen date to everyone's page. Draws made before the calendar existed
@@ -318,6 +326,16 @@ window.startBoozySanta = () => {
     await Promise.all(d.people.map(p => fs.updateDoc(fs.doc(db, 'santa', d.id, 'reveals', p.token),
       { date: S.date || '', calFrom: range()[0], calTo: range()[1], myAvail: p.avail })));
     d.calReady = true; save();
+  }
+  // Draws made before edit keys existed: give each wants list a key, so only its owner can change it.
+  async function keyWishes() {
+    const d = S.draw, fs = cloud.fs, db = cloud.db;
+    for (const p of d.people) {
+      p.wkey = token(24);
+      await fs.updateDoc(fs.doc(db, 'santa', d.id, 'wishes', p.wish), { keyHash: await sha256(p.wkey) });
+      await fs.updateDoc(fs.doc(db, 'santa', d.id, 'reveals', p.token), { wishKey: p.wkey });
+    }
+    d.wishKeyed = true; save();
   }
   async function unpublish(d) {
     if (!cloud || !d || !d.online) return;
@@ -333,6 +351,7 @@ window.startBoozySanta = () => {
     if (!cloud || !S.draw || !S.draw.online) return;
     const fs = cloud.fs, db = cloud.db, d = S.draw;
     if (!d.calReady) { try { await pushDates(); } catch {} }
+    if (!d.wishKeyed) { try { await keyWishes(); } catch (e) { console.warn('Could not secure the wants lists yet', e); } }
     d.free = d.free || {};
     await Promise.all(d.people.map(async p => {
       try { const snap = await fs.getDoc(fs.doc(db, 'santa', d.id, 'reveals', p.token)); d.opened[pkey(p)] = !!(snap.exists() && snap.data().openedAt); } catch {}

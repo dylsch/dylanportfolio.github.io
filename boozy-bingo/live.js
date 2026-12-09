@@ -20,6 +20,32 @@ window.startBoozyLive = ctx => {
   const toast = msg => { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 4500); };
   const update = data => gameId && fs.updateDoc(gameRef(), data).catch(e => toast('⚠️ Live game: ' + e.message));
 
+  const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+  const dealt = new Set();
+  // Players join without a card; this screen deals one, so nobody can pick their own squares.
+  function deal(p) {
+    const b = game && game.bingo;
+    if (p.card || dealt.has(p.id) || !b || !b.songs || b.songs.length < b.need) return;
+    dealt.add(p.id);
+    fs.updateDoc(fs.doc(db, 'games', gameId, 'players', p.id), { card: shuffle(b.songs.map(s => s.k)).slice(0, b.need) })
+      .catch(e => { dealt.delete(p.id); toast('⚠️ ' + e.message); });
+  }
+  // Deleting a game removes its players' names, answers and votes too.
+  async function deleteGame(id) {
+    const ps = await fs.getDocs(fs.collection(db, 'games', id, 'players'));
+    await Promise.all(ps.docs.map(d => fs.deleteDoc(d.ref)));
+    await fs.deleteDoc(fs.doc(db, 'games', id));
+  }
+  // Tidy up this host's games that ended or were left behind more than a day ago.
+  async function cleanUp() {
+    try {
+      const mine = await fs.getDocs(fs.query(fs.collection(db, 'games'), fs.where('hostUid', '==', user.uid)));
+      const stale = mine.docs.filter(d => d.id !== gameId
+        && (d.data().mode === 'ended' || !d.data().createdAt || Date.now() - d.data().createdAt.toMillis() > 864e5));
+      for (const d of stale) await deleteGame(d.id).catch(() => {});
+    } catch (e) { console.warn('Could not tidy up old games', e); }
+  }
+
   function randomId() {
     const abc = 'abcdefghjkmnpqrstuvwxyz23456789';
     return [...crypto.getRandomValues(new Uint8Array(10))].map(n => abc[n % abc.length]).join('');
@@ -47,11 +73,14 @@ window.startBoozyLive = ctx => {
     listen();
   }
   async function endGame() {
-    if (!confirm('End the live game? Phones will show "Game over".')) return;
+    if (!confirm('End the live game? Phones will show "Game over", and the players\' names and answers will be deleted.')) return;
+    const id = gameId;
     await update({ open: false, mode: 'ended' });
     unsubs.forEach(u => u()); unsubs = [];
-    gameId = null; game = null; players = []; setId(null);
+    gameId = null; game = null; players = []; setId(null); dealt.clear();
     render(); renderTeams();
+    // Give phones a moment to show "Game over", then delete everything about the game.
+    setTimeout(() => deleteGame(id).catch(e => console.warn('Could not delete the game', e)), 4000);
   }
 
   function listen() {
@@ -65,6 +94,7 @@ window.startBoozyLive = ctx => {
       }, e => { toast('⚠️ Live game: ' + e.message); gameId = null; setId(null); render(); }),
       fs.onSnapshot(fs.collection(db, 'games', gameId, 'players'), snap => {
         players = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        players.forEach(deal);
         players.forEach(checkBingo);
         render(); renderQuizInfo(); renderTeams(); checkAllAnswered();
         window.dispatchEvent(new Event('boozy:players'));
@@ -327,4 +357,5 @@ window.startBoozyLive = ctx => {
   }
 
   if (gameId) listen(); else render();
+  cleanUp();
 };

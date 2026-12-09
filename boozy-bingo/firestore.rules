@@ -30,6 +30,12 @@ service cloud.firestore {
         && request.resource.data.keys().hasOnly(['email', 'name', 'photo', 'message', 'status', 'createdAt'])
         && request.resource.data.status == 'pending'
         && request.resource.data.email == request.auth.token.email
+        && request.resource.data.name is string
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.photo is string
+        && (request.resource.data.photo == ''
+            || (request.resource.data.photo.size() <= 500
+                && request.resource.data.photo.matches('https://[a-z0-9.-]+[.]googleusercontent[.]com/.*')))
         && request.resource.data.message is string
         && request.resource.data.message.size() <= 500
         && request.resource.data.createdAt == request.time;
@@ -42,11 +48,12 @@ service cloud.firestore {
     }
     match /games/{gameId} {
       allow get: if signedIn();
+      allow list: if isHost() && resource.data.hostUid == request.auth.uid;
       allow create: if isHost() && request.resource.data.hostUid == request.auth.uid;
       allow update, delete: if isHost() && resource.data.hostUid == request.auth.uid;
 
-      // Players join anonymously from their phones. They can only touch their own entry,
-      // can't change their card once dealt, and can't write their own bingo verdict.
+      // Players join anonymously from their phones. They can only touch their own entry, the host
+      // deals their bingo card, and answers change one question at a time with the server's clock.
       match /players/{uid} {
         function game() { return get(/databases/$(database)/documents/games/$(gameId)).data; }
         function isGameHost() { return signedIn() && game().hostUid == request.auth.uid; }
@@ -55,13 +62,34 @@ service cloud.firestore {
             && request.resource.data.name.size() > 0
             && request.resource.data.name.size() <= 30;
         }
+        function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+        function lastKey() { return request.resource.data.get('lastKey', ''); }
+        // Answers (quiz picks, votes, Letter Rush words) change one question at a time: only the
+        // question named in lastKey, a small value, and any answer time is the server's clock.
+        function validAnswer() {
+          return !changed().hasAny(['answers', 'times'])
+            || (lastKey() is string && lastKey().size() > 0 && lastKey().size() <= 60
+                && request.resource.data.answers.size() <= 300
+                && request.resource.data.answers.diff(resource.data.answers).affectedKeys().hasOnly([lastKey()])
+                && (!(lastKey() in request.resource.data.answers)
+                    || request.resource.data.answers[lastKey()] is int
+                    || (request.resource.data.answers[lastKey()] is string && request.resource.data.answers[lastKey()].size() <= 40))
+                && request.resource.data.get('times', {}).diff(resource.data.get('times', {})).affectedKeys().hasOnly([lastKey()])
+                && (!(lastKey() in request.resource.data.get('times', {})) || request.resource.data.times[lastKey()] == request.time));
+        }
         allow get: if isSelf(uid) || isGameHost();
         allow list: if isGameHost();
         allow create: if isSelf(uid) && game().open == true && validName()
-          && request.resource.data.keys().hasOnly(['name', 'card', 'joinedAt', 'answers', 'times', 'bingoAt']);
+          && request.resource.data.keys().hasOnly(['name', 'card', 'joinedAt', 'answers', 'times', 'bingoAt'])
+          && request.resource.data.card == null
+          && request.resource.data.answers == {}
+          && request.resource.data.get('times', {}) == {}
+          && request.resource.data.bingoAt == null;
         allow update: if isGameHost()
           || (isSelf(uid) && validName()
-              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'answers', 'times', 'bingoAt']));
+              && changed().hasOnly(['name', 'answers', 'times', 'bingoAt', 'lastKey'])
+              && validAnswer()
+              && (!changed().hasAny(['bingoAt']) || request.resource.data.bingoAt == request.time));
         allow delete: if isGameHost();
       }
     }
@@ -86,18 +114,32 @@ service cloud.firestore {
         allow update: if isOrganiser()
           || (resource.data.openedAt == null
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['openedAt'])
-              && request.resource.data.openedAt == request.time);
+              && request.resource.data.openedAt == request.time)
+          // Saving a wants list hands the owner their next edit key, in the same batch as the list.
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wishKey'])
+              && request.resource.data.wishKey is string
+              && request.resource.data.wishKey.size() >= 20 && request.resource.data.wishKey.size() <= 64
+              && getAfter(/databases/$(database)/documents/santa/$(drawId)/wishes/$(resource.data.myWish)).data.keyHash
+                 == hashing.sha256(request.resource.data.wishKey).toHexString().lower());
       }
       match /wishes/{wishId} {
         allow get: if true;
         allow list: if false;
         allow create, delete: if isOrganiser();
-        allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wishlist', 'wants', 'updatedAt'])
+        // The giver can read this list (its id is on their page) but only its owner can change it:
+        // they must show the current edit key, whose hash is stored here, and swap in a new one.
+        allow update: if (isOrganiser() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['keyHash']))
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['wishlist', 'wants', 'updatedAt', 'key', 'keyHash'])
+          && resource.data.get('keyHash', '') != ''
+          && request.resource.data.key is string
+          && hashing.sha256(request.resource.data.key).toHexString().lower() == resource.data.keyHash
+          && request.resource.data.keyHash is string
+          && request.resource.data.keyHash != resource.data.keyHash
           && request.resource.data.get('wishlist', '') is string
           && request.resource.data.get('wishlist', '').size() <= 1000
           && request.resource.data.get('wants', []) is list
           && request.resource.data.get('wants', []).size() <= 20
-          && request.resource.data.updatedAt == request.time;
+          && request.resource.data.updatedAt == request.time);
       }
       // avail/{id}: the days each person is free, read and written with the id in their private link.
       match /avail/{availId} {

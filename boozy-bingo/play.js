@@ -14,7 +14,6 @@ const store = {
 const screen = (icon, title, text) => {
   view.innerHTML = `<div class="card center"><div class="big">${icon}</div><h2>${title}</h2><p class="hint">${text}</p></div>`;
 };
-const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
 if (!gameId) screen('📷', 'Scan to join', "Scan the QR code on the host's screen to join the game.");
 else main().catch(e => screen('📡', "Couldn't connect", esc(e.message || e) + '. Check your internet connection and refresh.'));
@@ -69,7 +68,7 @@ async function main() {
     () => { me = null; render(); });
 
   function render() {
-    if (game === null) return screen('👻', 'Game not found', 'This game has ended or the link is wrong. Ask the host for the QR code.');
+    if (game === null) return screen('🏁', 'This game has ended', 'Thanks for playing! If you were expecting a game, ask the host for the QR code.');
     if (!game || me === undefined) return;
     $('#foot').hidden = game.mode !== 'bingo';
     if (game.mode === 'ended') return screen('🏁', 'Game over', 'Thanks for playing! 🎉');
@@ -93,7 +92,10 @@ async function main() {
       <button data-tab="bingo" class="${tab === 'bingo' ? 'active' : ''}">🎵 My card${game.mode === 'bingo' && tab !== 'bingo' ? '<span class="dot"></span>' : ''}</button>
       <button data-tab="quiz" class="${tab === 'quiz' ? 'active' : ''}">🎃 Quiz${game.mode === 'quiz' && tab !== 'quiz' ? '<span class="dot"></span>' : ''}</button>
     </div>` : '';
-    view.innerHTML = tabs + (game.mode === 'lobby' && tab !== 'bingo'
+    const dealing = game.mode === 'bingo' && !me.card && game.bingo && game.bingo.songs && game.bingo.songs.length;
+    view.innerHTML = tabs + (dealing
+      ? `<div class="card center"><div class="big">🃏</div><h2>Dealing your card…</h2><p class="hint">The host's screen is shuffling your bingo card. It'll appear here in a moment.</p></div>`
+      : game.mode === 'lobby' && tab !== 'bingo'
       ? `<div class="card center"><div class="big">🎉</div><h2>You're in!</h2><p class="hint">Waiting for the host to start. Keep this page open.</p></div>`
       : tab === 'bingo' ? bingoHtml() : quizHtml());
     view.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });
@@ -114,10 +116,9 @@ async function main() {
       if (!name) { $('#name').focus(); return; }
       store.set('boozyBingo.name', name);
       $('#join').disabled = true;
-      const b = game.bingo || {};
-      const card = b.songs && b.songs.length >= b.need ? shuffle(b.songs.map(s => s.k)).slice(0, b.need) : null;
       try {
-        await fs.setDoc(meRef, { name, card, joinedAt: fs.serverTimestamp(), answers: {}, times: {}, bingoAt: null });
+        // The host's screen deals the bingo card, so nobody can pick their own.
+        await fs.setDoc(meRef, { name, card: null, joinedAt: fs.serverTimestamp(), answers: {}, times: {}, bingoAt: null });
       } catch (e) { joining = false; screen('⚠️', "Couldn't join", esc(e.message)); }
     };
     $('#join').onclick = go;
@@ -186,7 +187,7 @@ async function main() {
     view.querySelectorAll('[data-vote]').forEach(b => b.onclick = () => {
       const m = game.mlt;
       if (!m || m.revealed) return;
-      fs.updateDoc(meRef, { [`answers.${m.key}`]: Number(b.dataset.vote) }).catch(e => alert(e.message));
+      fs.updateDoc(meRef, { [`answers.${m.key}`]: Number(b.dataset.vote), lastKey: m.key }).catch(e => alert(e.message));
     });
   }
 
@@ -225,7 +226,7 @@ async function main() {
       const l = game.letters, v = inp.value.trim().slice(0, 40);
       if (!l || l.revealed || !v) { inp.focus(); return; }
       inp.value = '';
-      fs.updateDoc(meRef, { [`answers.${l.key}`]: v }).catch(e => alert(e.message));
+      fs.updateDoc(meRef, { [`answers.${l.key}`]: v, lastKey: l.key }).catch(e => alert(e.message));
     };
     btn.onclick = send;
     inp.onkeydown = e => { if (e.key === 'Enter') send(); };
@@ -276,7 +277,7 @@ async function main() {
       const q = game.quiz;
       if (!q || q.revealed) return;
       const key = `${q.round}_${q.i}`;
-      fs.updateDoc(meRef, { [`answers.${key}`]: Number(b.dataset.opt), [`times.${key}`]: fs.serverTimestamp() }).catch(e => alert(e.message));
+      fs.updateDoc(meRef, { [`answers.${key}`]: Number(b.dataset.opt), [`times.${key}`]: fs.serverTimestamp(), lastKey: key }).catch(e => alert(e.message));
     });
   }
 }

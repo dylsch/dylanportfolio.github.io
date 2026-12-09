@@ -4,6 +4,8 @@
 const FIREBASE = 'https://www.gstatic.com/firebasejs/10.14.1/';
 
 const $ = s => document.querySelector(s);
+// Only Google's own profile photos are shown, so a request can't carry a tracking image.
+const googlePhoto = u => (/^https:\/\/[a-z0-9.-]+\.googleusercontent\.com\//.test(u || '') && u.length <= 500 ? u : '');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const box = $('#gateBox');
 const cfg = window.BOOZY_FIREBASE || {};
@@ -85,7 +87,7 @@ async function run() {
           $('#sendReq').disabled = true;
           try {
             await setDoc(doc(db, 'requests', user.uid), {
-              email: user.email, name: user.displayName || '', photo: user.photoURL || '',
+              email: user.email, name: (user.displayName || '').slice(0, 100), photo: googlePhoto(user.photoURL),
               message: $('#reqMsg').value.trim().slice(0, 500), status: 'pending', createdAt: serverTimestamp()
             });
           } catch (e) { gateError(e); }
@@ -120,7 +122,7 @@ async function run() {
   function startAdmin() {
     document.body.classList.add('is-admin'); // reveals the 🔒 Access button in the top bar
     let requests = [], allowed = [];
-    const avatar = p => p.photo ? `<img src="${esc(p.photo)}" alt="" referrerpolicy="no-referrer">` : '<div class="av"></div>';
+    const avatar = p => googlePhoto(p.photo) ? `<img src="${esc(googlePhoto(p.photo))}" alt="" referrerpolicy="no-referrer">` : '<div class="av"></div>';
     const when = ts => ts && ts.toDate ? ts.toDate().toLocaleString() : '';
 
     function render() {
