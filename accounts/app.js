@@ -127,6 +127,8 @@ export function startApp(store, user, { signOut, drive: driveAccess } = {}) {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         return;
       }
+      // Only open types the browser shows safely; anything else (e.g. HTML) would run in this page's origin.
+      if (!Object.values(reader.MEDIA_TYPES).includes(blob.type)) throw new Error('This document type cannot be opened here.');
       const url = URL.createObjectURL(blob);
       if (win) win.location.href = url; else location.href = url;
     } catch (e) {
@@ -263,9 +265,13 @@ export function startApp(store, user, { signOut, drive: driveAccess } = {}) {
           } catch (e) { flash(e.message, 'error'); render(); return; }
           const counts = ['clients', 'invoices', 'expenses'].map(k => `${Object.keys(b[k] || {}).length} ${k}`).join(', ');
           if (!confirm(`Restore ${counts} and your settings? Records with the same id are overwritten; nothing else is deleted.`)) { ev.target.value = ''; return; }
-          const ops = [{ settings: { ...L.DEFAULT_SETTINGS, ...(b.settings || {}) } }];
+          const settings = Object.fromEntries(Object.keys(L.DEFAULT_SETTINGS)
+            .filter(k => b.settings && typeof b.settings[k] === 'string').map(k => [k, b.settings[k]]));
+          const ops = [{ settings: { ...L.DEFAULT_SETTINGS, ...settings } }];
+          const isRecord = v => v && typeof v === 'object' && !Array.isArray(v);
           for (const k of ['clients', 'invoices', 'expenses'])
-            for (const [id, rec] of Object.entries(b[k] || {})) ops.push({ set: [k, id, rec] });
+            for (const [id, rec] of Object.entries(isRecord(b[k]) ? b[k] : {}))
+              if (/^[\w-]{1,64}$/.test(id) && isRecord(rec)) ops.push({ set: [k, id, rec] });
           save(ops, 'Backup restored.', '#/');
         };
       } };
@@ -522,7 +528,7 @@ export function startApp(store, user, { signOut, drive: driveAccess } = {}) {
       ${rows.length ? `<table class="card"><tr><th>Date</th><th>Supplier</th><th>Category</th><th class="num">Paid</th><th class="num">Business %</th><th class="num">Allowable</th><th></th></tr>
         ${rows.map(e => `<tr><td>${esc(e.date)}</td>
           <td><a href="#/expenses/${esc(e.id)}">${esc(e.supplier)}</a>${e.description ? `<br><small class="muted">${esc(e.description)}</small>` : ''}</td>
-          <td>${esc(e.category)}</td><td class="num">${eur(e.net_cents + e.vat_cents)}</td><td class="num">${e.business_pct}%</td>
+          <td>${esc(e.category)}</td><td class="num">${eur(e.net_cents + e.vat_cents)}</td><td class="num">${esc(e.business_pct)}%</td>
           <td class="num">${eur(L.expenseCost(e))}</td>
           <td class="actions"><button class="link" data-del="${esc(e.id)}">Delete</button></td></tr>`).join('')}
         <tr class="total"><td colspan="5">Total allowable</td><td class="num">${eur(total)}</td><td></td></tr></table>

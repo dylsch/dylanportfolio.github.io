@@ -154,9 +154,14 @@ export function upcomingDeadlines(settings, year, today = todayIso()) {
 
 // ---------------------------------------------------------------- CSV exports
 
+// Text that starts with = + - @ (or a tab/return) is run as a formula by Excel and Google Sheets,
+// so text from imported documents could otherwise smuggle one in. Numbers are left alone.
+const NUMBER = /^-?\d+(\.\d+)?$/;
+const safeCell = s => /^[=+\-@\t\r]/.test(s) && !NUMBER.test(s) ? `'${s}` : s;
+
 function csv(rows) {
   return rows.map(r => r.map(v => {
-    const s = String(v ?? '');
+    const s = safeCell(String(v ?? ''));
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }).join(',')).join('\r\n') + '\r\n';
 }
